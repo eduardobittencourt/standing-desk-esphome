@@ -1,0 +1,400 @@
+# Standing Desk Virtual Lock & Home Assistant Bridge (CT08-JS controller)
+#
+# Wiring (9600 baud):
+#   GPIO32 (RX, pull-up) <- controller display frames
+#   GPIO33 (RX)          <- physical keypad TX
+#   GPIO25 (TX)          -> controller keypad RX
+#   GPIO26 (KEY)         -> controller KEY line (original keypad KEY is isolated)
+#
+# Copy this file to your ESPHome configuration directory (adjusting `includes`
+# paths if moved) and provide your credentials in `secrets.yaml`.
+
+substitutions:
+  device_name: standing-desk
+  friendly_name: Standing Desk
+  # Unique 32-bit flash preference key per desk so each board persists its own
+  # virtual lock state independently. Change this value when flashing extra desks.
+  lock_pref_key: "0x4445534B"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  includes:
+    - ../components/desk_limits.h
+    - ../components/desk_protocol.h
+    - ../components/keyboard_protocol.h
+    - ../components/keyboard_bridge.h
+    - ../components/control_guard.h
+    - ../components/desk_coordinator.h
+    - ../components/tx_test.h
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          gpio_reset_pin(GPIO_NUM_26);
+          gpio_set_pull_mode(GPIO_NUM_26, GPIO_FLOATING);
+          gpio_set_level(GPIO_NUM_26, 0);
+      - script.execute: release_outputs
+      - lambda: |-
+          standing_desk::desk().begin(millis());
+          // Stable flash preference key for ${device_name}.keyboard-lock.
+          id(keyboard_lock_preference) = global_preferences->make_preference<bool>(${lock_pref_key});
+          bool locked = false;
+          id(keyboard_lock_preference).load(&locked);
+          standing_desk::desk().set_keyboard_locked(millis(), locked);
+          id(desk_lock).publish_state(locked ? lock::LOCK_STATE_LOCKED : lock::LOCK_STATE_UNLOCKED);
+          standing_desk::desk().start_link_probe(millis());
+          ESP_LOGI("desk.bridge", "Standing desk 62-128 cm | cover, virtual lock, target & memories ready");
+  on_shutdown:
+    priority: 700
+    then:
+      - lambda: id(updating) = true;
+      - script.execute: release_outputs
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+  baud_rate: 0
+  level: WARN
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+  on_disconnect:
+    - lambda: |-
+        id(ha_online) = false;
+        standing_desk::desk().context(millis(), false, standing_desk::DeskCoordinator::Power::Unknown);
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret standing_desk_api_key
+  on_client_connected:
+    - lambda: |-
+        if (client_info.rfind("Home Assistant ", 0) == 0) id(ha_online) = true;
+  on_client_disconnected:
+    - lambda: |-
+        if (client_info.rfind("Home Assistant ", 0) == 0) {
+          id(ha_online) = false;
+          standing_desk::desk().context(millis(), false, standing_desk::DeskCoordinator::Power::Unknown);
+        }
+
+ota:
+  - platform: esphome
+    password: !secret standing_desk_ota_password
+    on_begin:
+      - lambda: id(updating) = true;
+      - script.execute: release_outputs
+
+uart:
+  - id: controller_uart
+    rx_pin:
+      number: GPIO32
+      mode:
+        input: true
+        pullup: true
+    baud_rate: 9600
+    rx_buffer_size: 2048
+    debug:
+      direction: RX
+      dummy_receiver: true
+      after:
+        bytes: 6
+        timeout: 3ms
+      sequence:
+        - lambda: |-
+            static standing_desk::Parser parser;
+            for (const auto b : bytes) {
+              if (!parser.feed(b)) continue;
+              const auto d = parser.display();
+              standing_desk::desk().controller(millis(), d);
+              if (!standing_desk::desk().ui_active() &&
+                  standing_desk::valid_height(d.height_cm) &&
+                  (!id(desk_height).has_state() || id(desk_height).state != d.height_cm)) {
+                id(desk_height).publish_state(d.height_cm);
+              }
+            }
+  - id: keyboard_uart
+    rx_pin: GPIO33
+    tx_pin: GPIO25
+    baud_rate: 9600
+    rx_buffer_size: 2048
+    debug:
+      direction: RX
+      dummy_receiver: true
+      after:
+        bytes: 5
+        timeout: 3ms
+      sequence:
+        - lambda: |-
+            auto &parser = standing_desk::keyboard_parser();
+            for (const auto b : bytes) {
+              if (!parser.feed(b)) continue;
+              const auto &f = parser.frame();
+              standing_desk::desk().keyboard(millis(), f);
+            }
+
+globals:
+  - id: target_height_value
+    type: float
+    restore_value: false
+    initial_value: '75.0'
+  - id: ha_online
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: updating
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: outputs_active
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: keyboard_lock_preference
+    type: esphome::ESPPreferenceObject
+    restore_value: false
+
+interval:
+  - interval: 12ms
+    then:
+      - lambda: |-
+          auto &g = standing_desk::desk();
+          const auto now = millis();
+          // No smart-plug dependency: only validated desk-side packets establish presence.
+          const bool live = g.feedback(now) || g.keyboard_recent(now);
+          const auto power = live ? standing_desk::KeyboardBridge::Power::On
+                                  : standing_desk::KeyboardBridge::Power::Unknown;
+          g.context(now, id(ha_online), power);
+          g.tick(now);
+          const bool transmit = !id(updating) && g.transmit(now);
+          if (!transmit) {
+            if (id(outputs_active)) id(release_outputs).execute();
+            return;
+          }
+          if (!id(outputs_active)) {
+            gpio_set_level(GPIO_NUM_26, 0);
+            gpio_set_direction(GPIO_NUM_26, GPIO_MODE_INPUT_OUTPUT);
+            gpio_set_pull_mode(GPIO_NUM_32, GPIO_PULLUP_ONLY);
+            const auto port = static_cast<uart_port_t>(id(keyboard_uart).get_hw_serial_number());
+            const auto err = uart_set_pin(port, 25, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+            if (err != ESP_OK) {
+              id(release_outputs).execute();
+              id(updating) = true;
+              ESP_LOGE("desk.bridge", "Failed to configure TX25: %s", esp_err_to_name(err));
+              return;
+            }
+            id(outputs_active) = true;
+            g.link_started(now);
+            ESP_LOGI("desk.bridge", "Outputs enabled in idle state");
+          }
+          const uint8_t key = g.key();
+          static uint8_t previous = 0;
+          if (key != previous) {
+            ESP_LOGI("desk.bridge", "Forwarded key: %02X -> %02X t=%u", previous, key, static_cast<unsigned>(now));
+            previous = key;
+          }
+          gpio_set_level(GPIO_NUM_26, key != 0);
+          const auto frame = standing_desk::keyboard_frame(key);
+          id(keyboard_uart).write_array(frame.data(), frame.size());
+  - interval: 250ms
+    then:
+      - lambda: |-
+          auto &g = standing_desk::desk();
+          const auto now = millis();
+          const bool connected = g.feedback(now);
+          const bool problem = g.problem(now);
+          if (!id(desk_connected).has_state() || id(desk_connected).state != connected) {
+            id(desk_connected).publish_state(connected);
+          }
+          if (!id(desk_problem).has_state() || id(desk_problem).state != problem) {
+            id(desk_problem).publish_state(problem);
+          }
+          const float position = standing_desk::cover_position(g.height());
+          const int direction = g.direction(now);
+          const auto operation = direction > 0 ? cover::COVER_OPERATION_OPENING
+                                               : direction < 0 ? cover::COVER_OPERATION_CLOSING
+                                                               : cover::COVER_OPERATION_IDLE;
+          static bool cover_published = false;
+          if (std::isfinite(position) &&
+              (!cover_published || id(desk_cover).position != position ||
+               id(desk_cover).current_operation != operation)) {
+            id(desk_cover).position = position;
+            id(desk_cover).current_operation = operation;
+            id(desk_cover).publish_state(false);
+            cover_published = true;
+          }
+
+script:
+  - id: release_outputs
+    mode: restart
+    then:
+      - lambda: |-
+          standing_desk::desk().link_stopped(millis());
+          gpio_set_level(GPIO_NUM_26, 0);
+          if (id(outputs_active)) {
+            const auto frame = standing_desk::keyboard_frame(0);
+            id(keyboard_uart).write_array(frame.data(), frame.size());
+            id(keyboard_uart).flush();
+          }
+          gpio_set_direction(GPIO_NUM_25, GPIO_MODE_INPUT);
+          gpio_set_pull_mode(GPIO_NUM_25, GPIO_FLOATING);
+          gpio_set_direction(GPIO_NUM_26, GPIO_MODE_INPUT);
+          gpio_set_pull_mode(GPIO_NUM_26, GPIO_FLOATING);
+          // Keep the receiver listening while TX/KEY are released. Desk and ESP
+          // share power, and a sleeping keypad cannot bootstrap this pull-up.
+          gpio_set_pull_mode(GPIO_NUM_32, GPIO_PULLUP_ONLY);
+          id(outputs_active) = false;
+  - id: stop_now
+    mode: restart
+    then:
+      - lambda: |-
+          standing_desk::desk().stop(millis());
+          const uint8_t key = standing_desk::desk().key();
+          gpio_set_level(GPIO_NUM_26, key != 0);
+          if (id(outputs_active)) {
+            const auto frame = standing_desk::keyboard_frame(key);
+            id(keyboard_uart).write_array(frame.data(), frame.size());
+            id(keyboard_uart).flush();
+          }
+          ESP_LOGI("desk.control", "Stop requested; release keys");
+  - id: set_keyboard_lock
+    mode: restart
+    parameters:
+      locked: bool
+    then:
+      - lambda: |-
+          standing_desk::desk().set_keyboard_locked(millis(), locked);
+          if (!id(keyboard_lock_preference).save(&locked) || !global_preferences->sync()) {
+            ESP_LOGW("desk.lock", "Could not persist keypad lock state");
+          }
+          id(desk_lock).publish_state(locked ? lock::LOCK_STATE_LOCKED : lock::LOCK_STATE_UNLOCKED);
+
+sensor:
+  - platform: template
+    id: desk_height
+    name: Height
+    unit_of_measurement: cm
+    device_class: distance
+    accuracy_decimals: 1
+    update_interval: never
+
+binary_sensor:
+  - platform: template
+    id: desk_connected
+    name: Connected
+    device_class: connectivity
+  - platform: template
+    id: desk_problem
+    name: Fault
+    device_class: problem
+
+number:
+  - platform: template
+    id: target_height
+    name: Target Height
+    icon: mdi:human-male-height
+    unit_of_measurement: cm
+    min_value: 62
+    max_value: 128
+    step: 0.1
+    mode: box
+    optimistic: true
+    restore_value: false
+    initial_value: 75
+    on_value:
+      then:
+        - lambda: |-
+            id(target_height_value) = x;
+        - script.execute: stop_now
+
+button:
+  - platform: template
+    name: Memory 1
+    icon: mdi:numeric-1-box
+    on_press:
+      - lambda: |-
+          if (standing_desk::desk().recall_memory(millis(), 2))
+            ESP_LOGI("desk.control", "Memory 1 requested");
+          else
+            ESP_LOGW("desk.control", "Memory 1 ignored: %s", standing_desk::desk().status(millis()));
+  - platform: template
+    name: Memory 2
+    icon: mdi:numeric-2-box
+    on_press:
+      - lambda: |-
+          if (standing_desk::desk().recall_memory(millis(), 4))
+            ESP_LOGI("desk.control", "Memory 2 requested");
+          else
+            ESP_LOGW("desk.control", "Memory 2 ignored: %s", standing_desk::desk().status(millis()));
+  - platform: template
+    name: Memory 3
+    icon: mdi:numeric-3-box
+    on_press:
+      - lambda: |-
+          if (standing_desk::desk().recall_memory(millis(), 8))
+            ESP_LOGI("desk.control", "Memory 3 requested");
+          else
+            ESP_LOGW("desk.control", "Memory 3 ignored: %s", standing_desk::desk().status(millis()));
+  - platform: template
+    name: Go to Target Height
+    icon: mdi:arrow-expand-vertical
+    on_press:
+      - lambda: |-
+          if (standing_desk::desk().start_target(millis(), id(target_height_value)))
+            ESP_LOGI("desk.control", "Target requested: %.1f cm", id(target_height_value));
+          else
+            ESP_LOGW("desk.control", "Target ignored: %s", standing_desk::desk().status(millis()));
+  - platform: template
+    name: Stop
+    icon: mdi:stop-circle
+    on_press:
+      - script.execute: stop_now
+  - platform: template
+    name: Wake Display
+    icon: mdi:monitor
+    on_press:
+      - lambda: |-
+          if (!standing_desk::desk().wake_display(millis()))
+            ESP_LOGW("desk.display", "Wake ignored: %s", standing_desk::desk().status(millis()));
+
+cover:
+  - platform: template
+    id: desk_cover
+    name: Desk Height
+    icon: mdi:desk
+    has_position: true
+    optimistic: false
+    restore_mode: NO_RESTORE
+    open_action:
+      - lambda: |-
+          if (!standing_desk::desk().start_target(millis(), standing_desk::MAX_HEIGHT_CM))
+            ESP_LOGW("desk.cover", "Open ignored: %s", standing_desk::desk().status(millis()));
+    close_action:
+      - lambda: |-
+          if (!standing_desk::desk().start_target(millis(), standing_desk::MIN_HEIGHT_CM))
+            ESP_LOGW("desk.cover", "Close ignored: %s", standing_desk::desk().status(millis()));
+    stop_action:
+      - script.execute: stop_now
+    position_action:
+      - lambda: |-
+          if (!standing_desk::desk().start_target(millis(), standing_desk::cover_height(pos)))
+            ESP_LOGW("desk.cover", "Position ignored: %s", standing_desk::desk().status(millis()));
+
+lock:
+  - platform: template
+    id: desk_lock
+    name: Keypad Lock
+    optimistic: false
+    lock_action:
+      - script.execute:
+          id: set_keyboard_lock
+          locked: true
+    unlock_action:
+      - script.execute:
+          id: set_keyboard_lock
+          locked: false

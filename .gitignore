@@ -1,0 +1,15 @@
+# ESPHome local build artifacts and secrets
+.esphome/
+secrets.yaml
+firmware/examples/secrets.yaml
+
+# Local test binaries
+*.out
+*.o
+keyboard_lock
+standing_desk_test
+
+# OS / editor noise
+.DS_Store
+*.swp
+*~

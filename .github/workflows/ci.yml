@@ -1,0 +1,21 @@
+name: C++17 Host Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile and run C++17 tests with ASan and UBSan
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
+            -fsanitize=address,undefined \
+            -I firmware/components \
+            tests/keyboard_lock.cpp \
+            -o /tmp/standing_desk_test
+          /tmp/standing_desk_test
