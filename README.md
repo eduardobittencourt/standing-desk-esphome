@@ -1,48 +1,70 @@
 # standing-desk-esphome
 
-ESPHome inline UART bridge, flash-persisted virtual keypad lock, C++17 host test suite, and solderless 3D-printed enclosure for **CT08-JS** motorized standing desks.
+Inline ESPHome UART bridge, flash-persisted virtual keypad lock, C++17 host tests, and a 3D-printed enclosure for CT08-JS motorized standing desks.
 
-Full build write-up, protocol notes, and hardware rationale: **[bittencourt.dev/standing-desk-virtual-lock](https://bittencourt.dev/standing-desk-virtual-lock)**.
+An ESP32 sits between the physical keypad and the motor controller on a 12 ms loop. Physical buttons can be locked in flash so accidental presses do nothing, while Home Assistant keeps control over height targets and memory presets, even when the display is asleep.
 
-## What It Does
+For the full build write-up and hardware notes, see [bittencourt.dev/standing-desk-virtual-lock](https://bittencourt.dev/standing-desk-virtual-lock).
 
-Instead of fighting the desk controller's built-in `M`-hold hardware lock, an ESP32 DevKit sits inline between the physical keypad and the motor controller on a deterministic **12 ms** control loop:
+## Hardware compatibility
 
-- **Flash-persisted virtual lock:** exposes a native Home Assistant `lock` entity that blocks physical buttons (arrows, memories 1–3, `M`) and cancels any in-progress local preset, while keeping Home Assistant remote targets and presets fully operational. Unlocking while a button is held waits for a clean idle frame before accepting input.
-- **Standby wake-up:** remote height and memory requests automatically pulse `M` (up to `200 ms`) and wait up to `2 s` for a stable numeric reading when the desk display is asleep.
-- **Closed-loop height control & safety cutoffs:** tracks the `62–128 cm` range (`0.1 cm` below `100 cm`, `1 cm` at/above `100 cm`) with velocity-based early release, up to 5 trim pulses, deadman timeouts (`150 ms` keypad / `300 ms` display), `40 s` arrow cap, `45 s` total travel cap, wrong-direction fault latching, and high-Z output release during boot probe, OTA, or shutdown.
-- **Host-verified C++17 logic:** the entire state machine lives in 7 standalone headers tested on Linux under GCC ASan/UBSan before flashing.
+This firmware is built and tested on CT08-JS standing desks with 9600-baud keypad/controller UARTs, a 62 to 128 cm travel range, and a 3-digit 7-segment display (0.1 cm resolution below 100 cm, 1 cm at 100 cm and above). It runs on a 38-pin ESP32 DevKit using ESPHome's ESP-IDF framework (tested on ESPHome 2026.11.x). Other controllers are untested and will only work if they share the same frame format, checksums, and separate `KEY` enable line.
 
-## Repository Layout
+## Wiring and protocol
 
-```text
-standing-desk-esphome/
-├── firmware/
-│   ├── components/            # 7 standalone C++17 headers (parsers, bridge, guard, coordinator)
-│   └── examples/
-│       └── standing-desk.yaml # Parameterized ESPHome config using substitutions & !secret
-├── tests/
-│   └── keyboard_lock.cpp      # Host-side unit tests for lock, wake, fault & takeover flows
-└── enclosure/                 # Ready-to-print .3mf, .step, .stl + BOM & assembly notes
-```
+Both UARTs run at 9600 baud. Isolate the physical keypad's `KEY` line from the controller so only `GPIO26` drives the controller's `KEY` input. The firmware keeps an internal pull-up on `GPIO32` even while outputs float, since a sleeping keypad does not drive the line on its own.
 
-## Wiring & Protocol Summary
-
-Both UARTs run at **9600 baud**. Isolate the physical keypad's `KEY` line so the controller only sees key presses gated by the ESP32:
-
-| ESP32 Pin | Direction | Role |
+| ESP32 pin | Direction | Role |
 | --- | --- | --- |
 | `GPIO32` | Input (RX, pull-up) | Receives 6-byte display frames from the controller |
 | `GPIO33` | Input (RX) | Receives 5-byte raw key frames from the physical keypad |
-| `GPIO25` | Output (TX) | Sends arbitrated 5-byte keypad frames to the controller |
-| `GPIO26` | Output (`KEY`) | Drives the emulated key-enable signal to the controller |
+| `GPIO25` | Output (TX) | Sends arbitrated 5-byte key frames to the controller |
+| `GPIO26` | Output (`KEY`) | Drives the key-enable line to the controller (`HIGH` while a key is active) |
 
-- **Display frames (`CT08-JS`):** `5A <seg1> <seg2> <seg3> <status> <checksum>` (7-segment digits, high bit = decimal point, additive checksum).
-- **Keypad frames:** `A5 00 <key> 01 <key+1>` (`00` idle, `01` M, `02`/`04`/`08` memories 1–3, `20` up, `40` down).
+Two fixed-length binary frames travel on the bus:
 
-## Quick Start (ESPHome)
+- Controller to display (6 bytes): `5A <seg1> <seg2> <seg3> <status> <checksum>`, where `checksum = (seg1 + seg2 + seg3 + status) & 0xFF`. Bits 0 to 6 encode standard 7-segment glyphs and bit 7 (`0x80`) is the decimal point. The parser handles numeric heights, the native `---` lock screen (`0x40 0x40 0x40`), blank standby (`0x00 0x00 0x00` with status `0x00` or `0x10`), and the `S-` memory-store prompt.
+- Keypad to controller (5 bytes): `A5 00 <key> 01 <key+1>` (mod-256 sum of bytes 1 to 3). Forwarded key codes are `0x00` (idle), `0x01` (`M`), `0x02` / `0x04` / `0x08` (memories 1 to 3), `0x20` (up), and `0x40` (down). Other codes (such as `0x10` timer) and keypad memory-write sequences (`S-`) are blocked.
 
-1. Create a `secrets.yaml` next to your ESPHome YAML (never commit it):
+## Home Assistant entities and behavior
+
+[`firmware/examples/standing-desk.yaml`](firmware/examples/standing-desk.yaml) exposes these entities under your configured `friendly_name`:
+
+| Platform | Name | Behavior |
+| --- | --- | --- |
+| `cover` | Desk Height | Maps 62 to 128 cm linearly to 0 to 100%, with open (128 cm), close (62 cm), stop, and position targets |
+| `lock` | Keypad Lock | Flash-persisted virtual lock for the physical keypad (starts unlocked on first flash) |
+| `sensor` | Height | Current display reading in cm (updated when numeric and outside keypad UI prompts) |
+| `number` | Target Height | Target input in cm (62 to 128, step 0.1, initial 75); changing it also triggers Stop |
+| `button` | Go to Target Height | Moves the desk to `Target Height` |
+| `button` | Memory 1 / 2 / 3 | Sends a 100 ms press for the controller's built-in memory slots |
+| `button` | Stop | Cancels active targets, recalls, and wake waits immediately |
+| `button` | Wake Display | Sends a single `M` pulse (up to 200 ms) while the display is blank |
+| `binary_sensor` | Connected | True while valid display frames arrive within 300 ms |
+| `binary_sensor` | Fault | True when a safety fault latches or the display reports an error frame |
+
+Locking blocks physical arrows, `M`, and memories 1 to 3 even when Wi-Fi or Home Assistant goes offline (`wifi` and `api` both set `reboot_timeout: 0s`). If a local memory recall is already running when you lock, the bridge stops it with a 100 ms up-arrow pulse. If someone holds a physical button while you unlock, the bridge ignores it until a clean idle frame (`0x00`) arrives. When unlocked, pressing any physical button during a remote move stops the remote move first; release and press again to move manually.
+
+Remote target and memory commands still work when the keypad display is asleep. On a blank screen, the coordinator pulses `M` for up to 200 ms and waits up to 2 s for a stable numeric reading before running the request. A stop command, Home Assistant disconnect, feedback gap, native lock screen, invalid frame, or unlocked physical key press cancels that wait so no delayed command runs later.
+
+## Safety limits, boot, and faults
+
+Remote height control closes the loop against display readings. Before starting a remote move, `ControlGuard` waits for a valid numeric reading, 1.2 s after enabling remote control, 500 ms of stable display state, 24 normal frames, 350 ms of stable height, and a 350 ms cooldown after the previous stop. During travel it estimates speed over windows of at least 100 ms, releases early by 0.15 to 1.2 cm, waits 400 ms to settle, and runs up to 5 trim pulses (100 ms max each) toward a 0.1005 cm tolerance.
+
+Active motion stops under any of these conditions:
+
+- Keypad frames drop for more than 150 ms during manual motion, or display frames drop for more than 300 ms during manual or remote motion
+- Home Assistant disconnects during a remote target or remote memory recall
+- Arrow on-time reaches 40 s (`TRAVEL_MS`), total travel or recall reaches 45 s (`TRAVEL_TOTAL_MS`), held `M` reaches 3.5 s, or held memory keys reach 750 ms
+- A remote target makes no progress for 5 s
+
+On boot, `GPIO25` and `GPIO26` start floating, the saved lock state loads from flash, and the bridge runs a link probe (idle frames only, no keys forwarded) for up to 1.5 s or until the first display frame arrives. During OTA updates or shutdown, `release_outputs` drops `KEY`, flushes an idle frame if TX was active, and floats `GPIO25` and `GPIO26` as inputs.
+
+A transient loss of display feedback while idle clears automatically once valid frames stay stable for 500 ms. An error frame during motion, an out-of-range height, a jump larger than 2 cm between frames, or movement more than 0.3 cm opposite the commanded arrow latches `Fault`. Once latched, all physical forwarding and remote commands stay blocked until you inspect the desk and restart the ESP32.
+
+## Setup and flashing
+
+1. Create `firmware/examples/secrets.yaml` (already listed in `.gitignore`) with your local credentials:
 
    ```yaml
    wifi_ssid: "your-wifi-ssid"
@@ -51,7 +73,7 @@ Both UARTs run at **9600 baud**. Isolate the physical keypad's `KEY` line so the
    standing_desk_ota_password: "your-ota-password"
    ```
 
-2. Customize the `substitutions:` block at the top of [`firmware/examples/standing-desk.yaml`](firmware/examples/standing-desk.yaml):
+2. Edit the `substitutions` block at the top of [`firmware/examples/standing-desk.yaml`](firmware/examples/standing-desk.yaml):
 
    ```yaml
    substitutions:
@@ -60,29 +82,42 @@ Both UARTs run at **9600 baud**. Isolate the physical keypad's `KEY` line so the
      lock_pref_key: "0x4445534B"
    ```
 
-   To run multiple desks from the same 7 C++ headers, duplicate the YAML and set a distinct `device_name`, `friendly_name`, and 32-bit `lock_pref_key` per desk.
+   To run multiple desks from the same headers, duplicate the YAML and set a distinct `device_name`, `friendly_name`, and 32-bit `lock_pref_key` for each desk so their flash lock states stay separate. If you copy `standing-desk.yaml` into another ESPHome directory, copy `firmware/components/` alongside it or update the relative `esphome.includes` paths.
 
-3. Validate and flash with ESPHome (tested on ESPHome `2026.11.x` with ESP-IDF):
+3. Build and flash with ESPHome (`logger.baud_rate` is set to `0`, so view runtime logs over the ESPHome API):
 
    ```sh
    esphome run firmware/examples/standing-desk.yaml
    ```
 
-## Running the C++17 Host Tests
+## Host tests
 
-No ESP32 hardware is needed to verify the arbitration and safety logic:
+The protocol parsers, bridge, control guard, and coordinator live in seven standalone C++17 headers under [`firmware/components/`](firmware/components/) and compile on Linux without ESP32 hardware. GitHub Actions runs [`tests/keyboard_lock.cpp`](tests/keyboard_lock.cpp) on every push and pull request with ASan and UBSan enabled:
 
 ```sh
-c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
   -fsanitize=address,undefined \
   -I firmware/components \
   tests/keyboard_lock.cpp \
   -o /tmp/standing_desk_test && /tmp/standing_desk_test && rm -f /tmp/standing_desk_test
 ```
 
-## 3D-Printed Enclosure
+## Repository layout
 
-See [`enclosure/README.md`](enclosure/README.md) for the bill of materials, print settings (PLA/PETG, `0.2 mm`, no supports), assembly instructions, and ready-to-print `.3mf`, `.step`, and `.stl` files.
+```text
+standing-desk-esphome/
+├── firmware/
+│   ├── components/            # 7 C++17 headers (parsers, bridge, guard, coordinator)
+│   └── examples/
+│       └── standing-desk.yaml # ESPHome config using substitutions and !secret
+├── tests/
+│   └── keyboard_lock.cpp      # Host tests for lock, wake, takeover, and disconnect flows
+└── enclosure/                 # 3D-printable .3mf, .step, .stl, BOM, and assembly notes
+```
+
+## Enclosure
+
+[`enclosure/README.md`](enclosure/README.md) has the bill of materials, print settings (PLA or PETG at 0.2 mm, no supports), assembly steps, and `.3mf`, `.step`, and `.stl` files for a solderless case that holds the ESP32 DevKit between two RJ45 screw-terminal breakouts.
 
 ## License
 
