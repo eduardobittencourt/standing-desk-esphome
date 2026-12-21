@@ -1,12 +1,29 @@
 substitutions:
-  device_name: standing-desk
-  friendly_name: Standing Desk
   # Keep this key stable when updating an installed desk.
   lock_pref_key: "0x4445534B"
-  desk_wifi_ssid: !secret wifi_ssid
-  desk_wifi_password: !secret wifi_password
-  desk_api_key: !secret standing_desk_api_key
-  desk_ota_password: !secret standing_desk_ota_password
 
 packages:
   standing_desk: !include ../packages/standing-desk.yaml
+
+esphome:
+  name: standing-desk
+  friendly_name: Standing Desk
+
+esp32:
+  board: esp32dev
+
+logger:
+  baud_rate: 0
+  level: WARN
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret standing_desk_api_key
+
+ota:
+  - id: !extend desk_ota
+    password: !secret standing_desk_ota_password

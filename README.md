@@ -73,18 +73,26 @@ A transient loss of display feedback while idle clears automatically once valid 
    standing_desk_ota_password: "your-ota-password"
    ```
 
-2. Edit the `substitutions` block at the top of [`firmware/examples/standing-desk.yaml`](firmware/examples/standing-desk.yaml):
+2. Edit the device settings in [`firmware/examples/standing-desk.yaml`](firmware/examples/standing-desk.yaml):
 
    ```yaml
    substitutions:
-     device_name: standing-desk
-     friendly_name: Standing Desk
      lock_pref_key: "0x4445534B"
+
+   packages:
+     standing_desk: !include ../packages/standing-desk.yaml
+
+   esphome:
+     name: standing-desk
+     friendly_name: Standing Desk
+
+   esp32:
+     board: esp32dev
    ```
 
-   Keep one device YAML per desk with its own `device_name`, `friendly_name`, and credentials. Preserve the existing `lock_pref_key` when migrating a desk so it keeps its saved lock state.
+   Keep one device YAML per desk with its own `esphome` names, board, logger, and `!secret` credentials (`wifi`, `api`, and `ota`, extending `desk_ota`). Preserve the existing `lock_pref_key` when migrating a desk so it keeps its saved lock state.
 
-   The example loads [the shared firmware package](firmware/packages/standing-desk.yaml) from the local checkout. To use it from another ESPHome directory, replace the local `!include` under `packages` with a GitHub reference in the form `github://eduardobittencourt/standing-desk-esphome/firmware/packages/standing-desk.yaml@<commit-or-tag>`. The package pulls in the C++ headers from the same revision. Keep the `!secret` references in each device YAML.
+   The example loads [the shared firmware package](firmware/packages/standing-desk.yaml) from the local checkout. To use it from another ESPHome directory, replace the local `!include` under `packages` with a GitHub reference in the form `github://eduardobittencourt/standing-desk-esphome/firmware/packages/standing-desk.yaml@<commit-or-tag>`. The package provides the desk logic, safety hooks (`wifi`/`api`/`ota`), and C++ headers from the same revision without holding any device credentials.
 
 3. Build and flash with ESPHome (`logger.baud_rate` is set to `0`, so view runtime logs over the ESPHome API):
 

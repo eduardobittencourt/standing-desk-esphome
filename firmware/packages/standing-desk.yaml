@@ -6,9 +6,11 @@
 #   GPIO25 (TX)          -> controller keypad RX
 #   GPIO26 (KEY)         -> controller KEY line (original keypad KEY is isolated)
 #
+substitutions:
+  # Override per desk to preserve an existing flash-persisted lock state.
+  lock_pref_key: "0x4445534B"
+
 esphome:
-  name: ${device_name}
-  friendly_name: ${friendly_name}
   includes:
     - ../components/desk_limits.h
     - ../components/desk_protocol.h
@@ -27,7 +29,7 @@ esphome:
       - script.execute: release_outputs
       - lambda: |-
           standing_desk::desk().begin(millis());
-          // Stable flash preference key for ${device_name}.keyboard-lock.
+          // Stable flash preference key for the persisted virtual keypad lock.
           id(keyboard_lock_preference) = global_preferences->make_preference<bool>(${lock_pref_key});
           bool locked = false;
           id(keyboard_lock_preference).load(&locked);
@@ -42,17 +44,10 @@ esphome:
       - script.execute: release_outputs
 
 esp32:
-  board: esp32dev
   framework:
     type: esp-idf
 
-logger:
-  baud_rate: 0
-  level: WARN
-
 wifi:
-  ssid: ${desk_wifi_ssid}
-  password: ${desk_wifi_password}
   reboot_timeout: 0s
   on_disconnect:
     - lambda: |-
@@ -61,8 +56,6 @@ wifi:
 
 api:
   reboot_timeout: 0s
-  encryption:
-    key: ${desk_api_key}
   on_client_connected:
     - lambda: |-
         if (client_info.find("Home Assistant ") == 0) id(ha_online) = true;
@@ -75,7 +68,7 @@ api:
 
 ota:
   - platform: esphome
-    password: ${desk_ota_password}
+    id: desk_ota
     on_begin:
       - lambda: id(updating) = true;
       - script.execute: release_outputs
