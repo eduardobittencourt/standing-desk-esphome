@@ -65,10 +65,10 @@ api:
     key: ${desk_api_key}
   on_client_connected:
     - lambda: |-
-        if (client_info.rfind("Home Assistant ", 0) == 0) id(ha_online) = true;
+        if (client_info.find("Home Assistant ") == 0) id(ha_online) = true;
   on_client_disconnected:
     - lambda: |-
-        if (client_info.rfind("Home Assistant ", 0) == 0) {
+        if (client_info.find("Home Assistant ") == 0) {
           id(ha_online) = false;
           standing_desk::desk().context(millis(), false, standing_desk::DeskCoordinator::Power::Unknown);
         }
