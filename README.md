@@ -73,16 +73,26 @@ A transient loss of display feedback while idle clears automatically once valid 
    standing_desk_ota_password: "your-ota-password"
    ```
 
-2. Edit the `substitutions` block at the top of [`firmware/examples/standing-desk.yaml`](firmware/examples/standing-desk.yaml):
+2. Edit the device settings in [`firmware/examples/standing-desk.yaml`](firmware/examples/standing-desk.yaml):
 
    ```yaml
    substitutions:
-     device_name: standing-desk
-     friendly_name: Standing Desk
      lock_pref_key: "0x4445534B"
+
+   packages:
+     standing_desk: !include ../packages/standing-desk.yaml
+
+   esphome:
+     name: standing-desk
+     friendly_name: Standing Desk
+
+   esp32:
+     board: esp32dev
    ```
 
-   To run multiple desks from the same headers, duplicate the YAML and set a distinct `device_name`, `friendly_name`, and 32-bit `lock_pref_key` for each desk so their flash lock states stay separate. If you copy `standing-desk.yaml` into another ESPHome directory, copy `firmware/components/` alongside it or update the relative `esphome.includes` paths.
+   Keep one device YAML per desk with its own `esphome` names, board, logger, and `!secret` credentials (`wifi`, `api`, and `ota`, extending `desk_ota`). Preserve the existing `lock_pref_key` when migrating a desk so it keeps its saved lock state.
+
+   The example loads [the shared firmware package](firmware/packages/standing-desk.yaml) from the local checkout. To use it from another ESPHome directory, replace the local `!include` under `packages` with a GitHub reference in the form `github://eduardobittencourt/standing-desk-esphome/firmware/packages/standing-desk.yaml@<commit-or-tag>`. The package provides the desk logic, safety hooks (`wifi`/`api`/`ota`), and C++ headers from the same revision without holding any device credentials.
 
 3. Build and flash with ESPHome (`logger.baud_rate` is set to `0`, so view runtime logs over the ESPHome API):
 
@@ -108,8 +118,10 @@ g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
 standing-desk-esphome/
 ├── firmware/
 │   ├── components/            # 7 C++17 headers (parsers, bridge, guard, coordinator)
+│   ├── packages/
+│   │   └── standing-desk.yaml # Shared ESPHome firmware package
 │   └── examples/
-│       └── standing-desk.yaml # ESPHome config using substitutions and !secret
+│       └── standing-desk.yaml # Per-device settings and !secret references
 ├── tests/
 │   └── keyboard_lock.cpp      # Host tests for lock, wake, takeover, and disconnect flows
 └── enclosure/                 # 3D-printable .3mf, .step, .stl, BOM, and assembly notes
