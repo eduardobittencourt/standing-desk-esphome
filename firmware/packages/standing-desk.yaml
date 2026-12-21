@@ -10,13 +10,13 @@ esphome:
   name: ${device_name}
   friendly_name: ${friendly_name}
   includes:
-    - components/desk_limits.h
-    - components/desk_protocol.h
-    - components/keyboard_protocol.h
-    - components/keyboard_bridge.h
-    - components/control_guard.h
-    - components/desk_coordinator.h
-    - components/tx_test.h
+    - ../components/desk_limits.h
+    - ../components/desk_protocol.h
+    - ../components/keyboard_protocol.h
+    - ../components/keyboard_bridge.h
+    - ../components/control_guard.h
+    - ../components/desk_coordinator.h
+    - ../components/tx_test.h
   on_boot:
     priority: -100
     then:

@@ -84,7 +84,7 @@ A transient loss of display feedback while idle clears automatically once valid 
 
    Keep one device YAML per desk with its own `device_name`, `friendly_name`, and credentials. Preserve the existing `lock_pref_key` when migrating a desk so it keeps its saved lock state.
 
-   The example loads [the shared firmware package](firmware/standing-desk.yaml) from the local checkout. To use it from another ESPHome directory, replace the local `!include` under `packages` with a GitHub reference in the form `github://eduardobittencourt/standing-desk-esphome/firmware/standing-desk.yaml@<commit-or-tag>`. The package pulls in the C++ headers from the same revision. Keep the `!secret` references in each device YAML.
+   The example loads [the shared firmware package](firmware/packages/standing-desk.yaml) from the local checkout. To use it from another ESPHome directory, replace the local `!include` under `packages` with a GitHub reference in the form `github://eduardobittencourt/standing-desk-esphome/firmware/packages/standing-desk.yaml@<commit-or-tag>`. The package pulls in the C++ headers from the same revision. Keep the `!secret` references in each device YAML.
 
 3. Build and flash with ESPHome (`logger.baud_rate` is set to `0`, so view runtime logs over the ESPHome API):
 
@@ -110,7 +110,8 @@ g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
 standing-desk-esphome/
 ├── firmware/
 │   ├── components/            # 7 C++17 headers (parsers, bridge, guard, coordinator)
-│   ├── standing-desk.yaml     # Shared ESPHome firmware package
+│   ├── packages/
+│   │   └── standing-desk.yaml # Shared ESPHome firmware package
 │   └── examples/
 │       └── standing-desk.yaml # Per-device settings and !secret references
 ├── tests/

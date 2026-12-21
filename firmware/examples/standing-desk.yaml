@@ -9,4 +9,4 @@ substitutions:
   desk_ota_password: !secret standing_desk_ota_password
 
 packages:
-  standing_desk: !include ../standing-desk.yaml
+  standing_desk: !include ../packages/standing-desk.yaml
