@@ -82,7 +82,9 @@ A transient loss of display feedback while idle clears automatically once valid 
      lock_pref_key: "0x4445534B"
    ```
 
-   To run multiple desks from the same headers, duplicate the YAML and set a distinct `device_name`, `friendly_name`, and 32-bit `lock_pref_key` for each desk so their flash lock states stay separate. If you copy `standing-desk.yaml` into another ESPHome directory, copy `firmware/components/` alongside it or update the relative `esphome.includes` paths.
+   Keep one device YAML per desk with its own `device_name`, `friendly_name`, and credentials. Preserve the existing `lock_pref_key` when migrating a desk so it keeps its saved lock state.
+
+   The example loads [the shared firmware package](firmware/standing-desk.yaml) from the local checkout. To use it from another ESPHome directory, replace the local `!include` under `packages` with a GitHub reference in the form `github://eduardobittencourt/standing-desk-esphome/firmware/standing-desk.yaml@<commit-or-tag>`. The package pulls in the C++ headers from the same revision. Keep the `!secret` references in each device YAML.
 
 3. Build and flash with ESPHome (`logger.baud_rate` is set to `0`, so view runtime logs over the ESPHome API):
 
@@ -108,8 +110,9 @@ g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
 standing-desk-esphome/
 ├── firmware/
 │   ├── components/            # 7 C++17 headers (parsers, bridge, guard, coordinator)
+│   ├── standing-desk.yaml     # Shared ESPHome firmware package
 │   └── examples/
-│       └── standing-desk.yaml # ESPHome config using substitutions and !secret
+│       └── standing-desk.yaml # Per-device settings and !secret references
 ├── tests/
 │   └── keyboard_lock.cpp      # Host tests for lock, wake, takeover, and disconnect flows
 └── enclosure/                 # 3D-printable .3mf, .step, .stl, BOM, and assembly notes
